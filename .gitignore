@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.xlsx
+~$*
+Video2.mp4
+*.log
