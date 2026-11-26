@@ -15,7 +15,7 @@
 3. Ejecutar `instalar_windows.bat` y esperar la instalacion.
 4. Ejecutar `iniciar_analitica.bat`.
 
-El instalador crea el entorno `.venv` e instala las dependencias declaradas, incluido `lap` para el seguimiento. `yolo11n.pt`, el detector facial YuNet y `age_googlenet.onnx` vienen incluidos; DeepFace descarga sus modelos de atributos en el primer uso. El modelo adicional de edad ocupa unos 23 MB y procede de ONNX Model Zoo (licencia Apache 2.0, incluida en `AGE_MODEL_LICENSE.txt`).
+El instalador reutiliza un entorno `.venv` funcional o crea uno con Python 3.11/3.12 de 64 bits. Instala solo las dependencias directas declaradas, comprueba sus relaciones con `pip check` y verifica que los tres modelos abren; no necesita actualizar `pip` en cada instalacion. `lap` se usa en el seguimiento ByteTrack. `yolo11n.pt`, el detector facial YuNet y `age_googlenet.onnx` vienen incluidos; DeepFace descarga sus modelos de atributos en el primer uso. El modelo adicional de edad ocupa unos 23 MB y procede de ONNX Model Zoo (licencia Apache 2.0, incluida en `AGE_MODEL_LICENSE.txt`).
 
 Si el instalador dice que no encuentra Python o aparece el Microsoft Store, instala Python 3.11/3.12 de 64 bits, marca **Add Python to PATH**, cierra la ventana del instalador y vuelve a abrirla. Windows puede tener el alias de `python.exe` de Microsoft Store activado sin que Python esté instalado; el instalador comprueba ahora el lanzador `py` y usa el Python del entorno virtual para instalar.
 
