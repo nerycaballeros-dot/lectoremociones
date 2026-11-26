@@ -15,9 +15,6 @@ from openpyxl import Workbook, load_workbook
 import analitica_camara as analytics
 
 
-VIDEO1_GATE_LINE = ((0.0, 0.55), (1.0, 0.55))
-
-
 class CameraApp:
     def __init__(self, root):
         self.root = root
@@ -25,11 +22,14 @@ class CameraApp:
         self.root.geometry("1120x760")
         self.root.minsize(900, 640)
         self.frames = queue.Queue(maxsize=1)
+        self.detection_events = queue.Queue()
         self.stop_event = threading.Event()
         self.worker = None
         self.running = False
         self.closing = False
         self.session_id = 0
+        self.video_start_request = 0
+        self.auto_start_id = None
         self.camera = None
         self.video_path = None
         self.video_capture = None
@@ -40,6 +40,7 @@ class CameraApp:
         self.video_frame_step = 3
         self.video_results = []
         self.video_age_groups = {}
+        self.video_transport_state = {}
         self.last_image = None
         self.model = None
         self.draw_mode = None
@@ -68,46 +69,51 @@ class CameraApp:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
 
-        toolbar = ttk.Frame(self.root, padding=10)
+        toolbar = ttk.Frame(self.root, padding=(10, 8, 10, 6))
         toolbar.grid(row=0, column=0, sticky="ew")
-        for col in range(10):
-            toolbar.columnconfigure(col, weight=0)
-        ttk.Label(toolbar, text="Camara:").grid(row=0, column=0, padx=(0, 5))
+        live_controls = ttk.LabelFrame(toolbar, text="Analisis en vivo - webcam", padding=6)
+        live_controls.pack(fill="x")
+        video_controls = ttk.LabelFrame(toolbar, text="Cargar y analizar video", padding=6)
+        video_controls.pack(fill="x", pady=(6, 0))
+        ttk.Label(live_controls, text="Camara:").grid(row=0, column=0, padx=(0, 5))
         self.camera_var = tk.StringVar(value=str(self.saved_settings.get("camera_index", 0)))
-        self.camera_box = ttk.Combobox(toolbar, textvariable=self.camera_var, state="readonly", width=22,
+        self.camera_box = ttk.Combobox(live_controls, textvariable=self.camera_var, state="readonly", width=22,
                                        values=("0 - Webcam predeterminada",))
         self.camera_box.grid(row=0, column=1)
-        self.refresh_camera_button = ttk.Button(toolbar, text="Buscar", command=self.refresh_cameras)
+        self.refresh_camera_button = ttk.Button(live_controls, text="Buscar", command=self.refresh_cameras)
         self.refresh_camera_button.grid(row=0, column=2, padx=(3, 8))
-        ttk.Label(toolbar, text="Resolucion:").grid(row=0, column=3, padx=(6, 5))
+        ttk.Label(live_controls, text="Resolucion:").grid(row=0, column=3, padx=(6, 5))
         self.resolution_var = tk.StringVar(value=self.saved_settings.get("resolution", "640 x 360"))
         self.resolution_box = ttk.Combobox(
-            toolbar, textvariable=self.resolution_var, state="readonly", width=12,
+            live_controls, textvariable=self.resolution_var, state="readonly", width=12,
             values=("640 x 360", "854 x 480", "1280 x 720"),
         )
         self.resolution_box.grid(row=0, column=4)
-        self.start_button = ttk.Button(toolbar, text="Iniciar analisis", command=self.start)
+        self.start_button = ttk.Button(live_controls, text="Iniciar analisis", command=self.start)
         self.start_button.grid(row=0, column=5, padx=(8, 5))
-        self.stop_button = ttk.Button(toolbar, text="Detener", command=self.stop, state="disabled")
+        self.stop_button = ttk.Button(live_controls, text="Detener", command=self.stop, state="disabled")
         self.stop_button.grid(row=0, column=6, padx=5)
-        self.video_button = ttk.Button(toolbar, text="Elegir video", command=self.choose_video)
-        self.video_button.grid(row=0, column=7, padx=(8, 5))
-        self.play_button = ttk.Button(toolbar, text="Reproducir", command=self.play_video, state="disabled")
-        self.play_button.grid(row=0, column=8, padx=5)
-        self.pause_button = ttk.Button(toolbar, text="Pausar", command=self.pause_video, state="disabled")
-        self.pause_button.grid(row=0, column=9, padx=5)
-        self.stop_video_button = ttk.Button(toolbar, text="Detener video", command=self.stop_video, state="disabled")
-        self.stop_video_button.grid(row=0, column=10, padx=5)
-        self.export_video_button = ttk.Button(toolbar, text="Exportar Excel", command=self.export_video_results,
-                                              state="disabled")
-        self.export_video_button.grid(row=0, column=11, padx=5)
-        self.preview_check = ttk.Checkbutton(toolbar, text="Vista previa", variable=self.preview_enabled,
+        self.preview_check = ttk.Checkbutton(live_controls, text="Vista previa", variable=self.preview_enabled,
                                              command=self._preview_toggled)
-        self.preview_check.grid(row=0, column=12, padx=5)
+        self.preview_check.grid(row=0, column=7, padx=5)
+        self.video_button = ttk.Button(video_controls, text="Elegir video", command=self.choose_video)
+        self.video_button.grid(row=0, column=0, padx=(0, 5))
+        self.play_button = ttk.Button(video_controls, text="Reproducir", command=self.play_video, state="disabled")
+        self.play_button.grid(row=0, column=1, padx=5)
+        self.pause_button = ttk.Button(video_controls, text="Pausar", command=self.pause_video, state="disabled")
+        self.pause_button.grid(row=0, column=2, padx=5)
+        self.stop_video_button = ttk.Button(video_controls, text="Detener video", command=self.stop_video, state="disabled")
+        self.stop_video_button.grid(row=0, column=3, padx=5)
+        self.export_video_button = ttk.Button(video_controls, text="Exportar Excel", command=self.export_video_results,
+                                              state="disabled")
+        self.export_video_button.grid(row=0, column=4, padx=5)
+        self.video_var = tk.StringVar(value="Sin video de prueba seleccionado")
+        ttk.Label(video_controls, textvariable=self.video_var, wraplength=1000).grid(
+            row=1, column=0, columnspan=5, sticky="w", pady=(5, 0))
 
         body = ttk.Panedwindow(self.root, orient=tk.HORIZONTAL)
         body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
-        preview_frame = ttk.LabelFrame(body, text="Vista en vivo", padding=8)
+        preview_frame = ttk.LabelFrame(body, text="Vista previa", padding=8)
         side = ttk.Frame(body, padding=(10, 0, 0, 0))
         body.add(preview_frame, weight=4)
         body.add(side, weight=1)
@@ -123,10 +129,8 @@ class CameraApp:
         ttk.Label(preview_frame, text="Consejo: coloca la camara a la altura de los ojos y evita contraluz.").grid(
             row=1, column=0, sticky="w", pady=(8, 0)
         )
-        self.video_var = tk.StringVar(value="Sin video de prueba seleccionado")
-        ttk.Label(preview_frame, textvariable=self.video_var).grid(row=2, column=0, sticky="w", pady=(4, 0))
         gate_controls = ttk.Frame(preview_frame)
-        gate_controls.grid(row=3, column=0, sticky="w", pady=(5, 0))
+        gate_controls.grid(row=2, column=0, sticky="w", pady=(5, 0))
         ttk.Button(gate_controls, text="Dibujar linea", command=lambda: self._begin_drawing("line")).pack(side="left", padx=3)
         ttk.Button(gate_controls, text="Dibujar area variable", command=lambda: self._begin_drawing("area")).pack(side="left", padx=3)
         ttk.Button(gate_controls, text="Terminar area", command=self._finish_area).pack(side="left", padx=3)
@@ -156,21 +160,25 @@ class CameraApp:
             "4. Elige la resolucion adecuada para tu equipo."
         ), wraplength=230, justify="left").pack(anchor="w")
 
-        details = ttk.LabelFrame(side, text="Personas en escena", padding=6)
+        details = ttk.LabelFrame(side, text="Ultimas detecciones", padding=6)
         details.pack(fill="both", expand=True, pady=(10, 0))
-        self.tree = ttk.Treeview(details, columns=("edad", "grupo", "genero", "emocion", "mirada", "tiempo"),
+        self.tree = ttk.Treeview(details, columns=("hora", "id", "edad", "grupo", "genero", "emocion", "mirada", "tiempo"),
                                  show="headings", height=8)
-        for key, title, width in (("edad", "Edad", 42), ("grupo", "Grupo", 82), ("genero", "Genero", 60),
+        for key, title, width in (("hora", "Hora", 70), ("id", "ID", 36),
+                                  ("edad", "Edad", 42), ("grupo", "Grupo", 145), ("genero", "Genero", 60),
                                   ("emocion", "Emocion", 82), ("mirada", "A camara", 70),
                                   ("tiempo", "Segundos", 68)):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="center")
         self.tree.pack(fill="both", expand=True)
+        horizontal_scroll = ttk.Scrollbar(details, orient="horizontal", command=self.tree.xview)
+        horizontal_scroll.pack(fill="x")
+        self.tree.configure(xscrollcommand=horizontal_scroll.set)
         ttk.Label(side, text="El estimado de mirada es aproximado; no mide la direccion exacta de los ojos.",
                   wraplength=250, justify="left").pack(anchor="w", pady=(8, 0))
         self.refresh_cameras()
         self.preview_enabled.set(True)
-        self.root.after(300, self.start)
+        self.auto_start_id = self.root.after(300, self.start)
 
     def _preview_toggled(self):
         if self.preview_enabled.get():
@@ -232,7 +240,7 @@ class CameraApp:
         self.track_point.clear()
         self.crossed_tracks.clear()
         self._save_gate_settings()
-        self.gate_status.set("Sin zona: dibuja poligono y linea")
+        self.gate_status.set("Filtro quitado: linea y poligono borrados")
         self._redraw_last_frame()
 
     def _event_to_normalized(self, event):
@@ -408,9 +416,11 @@ class CameraApp:
             self.gate_status.set(f"No se pudo guardar la zona: {exc}")
 
     def start(self):
+        self.auto_start_id = None
         if self.running:
             return
         self._stop_video()
+        self._clear_recent_detections()
         try:
             camera_index = self._selected_camera_index()
             width, height = map(int, self.resolution_var.get().replace(" ", "").split("x"))
@@ -459,12 +469,42 @@ class CameraApp:
             title="Seleccionar video de prueba",
             filetypes=[("Videos", "*.mp4 *.avi *.mov *.mkv *.wmv"), ("Todos los archivos", "*.*")],
         )
-        if path:
-            self._stop_video()
-            self.video_path = path
-            self.video_var.set(path)
-            self.play_button.configure(state="normal")
-            self.status_var.set("Video listo para simular")
+        if not path:
+            return
+        capture = cv2.VideoCapture(path)
+        ok, first_frame = capture.read() if capture.isOpened() else (False, None)
+        capture.release()
+        if not ok:
+            messagebox.showerror("Video", "No se pudo leer el video seleccionado.")
+            return
+        if self.auto_start_id is not None:
+            self.root.after_cancel(self.auto_start_id)
+            self.auto_start_id = None
+        if self.running:
+            self.stop()
+        self.session_id += 1
+        self.video_start_request += 1
+        request = self.video_start_request
+        self._stop_video()
+        self.video_path = path
+        self.video_var.set(path)
+        self.play_button.configure(state="disabled")
+        self.export_video_button.configure(state="disabled")
+        self._clear_recent_detections()
+        self._display_frame(first_frame, 0, 0, [], "Video cargado; iniciando analisis")
+        self.root.after(80, lambda: self._start_video_when_idle(request))
+
+    def _start_video_when_idle(self, request):
+        if self.closing or request != self.video_start_request:
+            return
+        if self.worker is not None and self.worker.is_alive():
+            self.root.after(100, lambda: self._start_video_when_idle(request))
+            return
+        self.worker = None
+        self.running = False
+        self.start_button.configure(state="normal")
+        self.stop_button.configure(state="disabled")
+        self.play_video()
 
     def play_video(self):
         if self.running:
@@ -472,28 +512,30 @@ class CameraApp:
             return
         if not self.video_path:
             return
+        if self.video_capture is not None and not self.video_paused:
+            return
         self._stop_video()
-        if (self.gate_line is None and self.detection_area is not None
-                and os.path.basename(self.video_path).casefold() == "video1.mp4"):
-            self.gate_line = VIDEO1_GATE_LINE
-            self.track_point.clear()
-            self.crossed_tracks.clear()
-            self._save_gate_settings()
-            self.gate_status.set("Linea de Video1 restaurada; cruce activo dentro del poligono")
+        self.play_button.configure(state="disabled")
         self.status_var.set("Cargando modelo para el video...")
-        self.model = analytics.YOLO(analytics.MODEL_NAME)
-        self.video_capture = cv2.VideoCapture(self.video_path)
-        if not self.video_capture.isOpened():
+        try:
+            self.model = analytics.YOLO(analytics.MODEL_NAME)
+            self.video_capture = cv2.VideoCapture(self.video_path)
+            if not self.video_capture.isOpened():
+                raise RuntimeError("No se pudo abrir el video seleccionado.")
+        except Exception as exc:
             self._stop_video()
-            messagebox.showerror("Video", "No se pudo abrir el video seleccionado.")
+            messagebox.showerror("Video", str(exc))
             return
         self.video_tracks = {}
         self.video_last_analysis = {}
         self.video_results = []
         self.video_age_groups = {}
+        self.video_transport_state = {}
+        self._clear_recent_detections()
         self.track_point.clear()
         self.crossed_tracks.clear()
-        self.video_frame_step = max(1, round((self.video_capture.get(cv2.CAP_PROP_FPS) or 25) / 5))
+        self.video_frame_step = max(1, round((self.video_capture.get(cv2.CAP_PROP_FPS) or 25)
+                                              * analytics.DETECTION_INTERVAL_SECONDS))
         self.export_video_button.configure(state="disabled")
         self.video_paused = False
         self.pause_button.configure(text="Pausar", state="normal")
@@ -507,8 +549,53 @@ class CameraApp:
             return
         self.video_paused = not self.video_paused
         self.pause_button.configure(text="Continuar" if self.video_paused else "Pausar")
+        self.play_button.configure(state="normal" if self.video_paused else "disabled")
+        if self.video_paused and self.video_after_id is not None:
+            self.root.after_cancel(self.video_after_id)
+            self.video_after_id = None
         if not self.video_paused:
             self._play_video_frame()
+
+    def _possible_transported_children(self, frame, people, now, state):
+        """Flag moving, unboxed child faces; the cart's exact crossing is unknown."""
+        if now < state.get("next_scan_at", float("-inf")):
+            return []
+        state["next_scan_at"] = now + 0.4
+        if self.detection_area is None:
+            return []
+        height, width = frame.shape[:2]
+        found = []
+        tracks = state.setdefault("tracks", {})
+        used = set()
+        for (x, y, fw, fh), probability, boxed in analytics.child_face_candidates(frame, people):
+            center = (x + fw / 2, y + fh / 2)
+            # The seat location is a rough projection below the face. This is
+            # deliberately reported as possible, never as a confirmed crossing.
+            seat_point = (center[0] / width, min(1.0, (center[1] + 9 * fh) / height))
+            if not self._point_in_polygon(seat_point, self.detection_area):
+                continue
+            candidates = [(analytics.distance(center, item["center"]), key)
+                          for key, item in tracks.items()
+                          if key not in used and now - item["last_seen"] <= 5]
+            nearest, key = min(candidates, default=(float("inf"), None))
+            if key is None or nearest > 60:
+                key = f"T{state.get('next_id', 1)}"
+                state["next_id"] = state.get("next_id", 1) + 1
+                tracks[key] = {"origin": center, "center": center, "first_seen": now, "hits": 0,
+                               "last_seen": now, "reported": False}
+            item = tracks[key]
+            item["center"], item["last_seen"] = center, now
+            item["hits"] += 1
+            used.add(key)
+            if (item["hits"] >= 2 and now - item["first_seen"] >= 1.5
+                    and analytics.distance(center, item["origin"]) >= 10
+                    and not boxed and not item["reported"]):
+                item["reported"] = True
+                analysis = {"age": "0-12", "gender": "No concluyente", "gender_confidence": "",
+                            "emotion": "neutral", "emotion_score": "", "possible_transport": True,
+                            "child_probability": probability}
+                found.append((key, (x, y, x + fw, y + fh), analysis))
+        return found
 
     def _play_video_frame(self):
         if self.video_capture is None or self.video_paused:
@@ -537,6 +624,7 @@ class CameraApp:
             return
         now = video_time
         people = analytics.tracked_people(self.model, frame)
+        raw_frame = frame.copy()
         rows, looks, visible = [], 0, 0
         for box, confidence, track_id in people:
             if track_id not in self.video_tracks:
@@ -549,7 +637,7 @@ class CameraApp:
                 continue
             visible += 1
             if now >= info.get("next_analysis_at", float("-inf")):
-                analysis = analytics.analyze_face(frame, box) or {}
+                analysis = analytics.analyze_person(frame, box, info)
                 gaze, _ = analytics.estimate_camera_gaze(analysis, box)
                 previous_sample = self.video_last_analysis.get(track_id)
                 if gaze and previous_sample is not None:
@@ -561,13 +649,19 @@ class CameraApp:
                 age = analysis.get("age", "")
                 age_group = self._age_group(age)
                 self.video_age_groups[track_id] = age_group
-                self.video_results.append({
-                    "second": round(video_time, 2), "id": track_id, "age": age,
-                    "age_group": age_group, "gender": analysis.get("gender", ""),
-                    "gender_confidence": analysis.get("gender_confidence", ""),
-                    "emotion": analysis.get("emotion", ""), "looking": "Si" if gaze else "No",
-                    "gaze_seconds": round(info["gaze_seconds"], 2),
-                })
+                if analytics.reportable_analysis(analysis):
+                    self.video_results.append({
+                        "second": round(video_time, 2), "id": track_id, "age": age,
+                        "age_group": age_group, "gender": analysis.get("gender", ""),
+                        "gender_confidence": analysis.get("gender_confidence", ""),
+                        "emotion": analysis.get("emotion", ""), "looking": "Si" if gaze else "No",
+                        "gaze_seconds": round(info["gaze_seconds"], 2),
+                        "evidence": "Cruce confirmado",
+                    })
+                    self._add_recent_detection(
+                        "video", track_id, analysis, gaze, info["gaze_seconds"],
+                        f"{int(video_time // 60):02d}:{int(video_time % 60):02d}",
+                    )
             analysis, gaze = info["analysis"], info["gaze"]
             looks += int(gaze)
             x1, y1, x2, y2 = box
@@ -578,6 +672,21 @@ class CameraApp:
             rows.append((str(track_id), str(analysis.get("age", "")), self.video_age_groups.get(track_id, ""),
                          str(analysis.get("gender", "")), str(analysis.get("emotion", "")), "Si" if gaze else "No",
                          f"{info['gaze_seconds']:.1f}"))
+        for track_id, box, analysis in self._possible_transported_children(
+                raw_frame, people, now, self.video_transport_state):
+            visible += 1
+            self.video_results.append({
+                "second": round(video_time, 2), "id": track_id, "age": "0-12",
+                "age_group": "Nino/a", "gender": "",
+                "gender_confidence": "", "emotion": "neutral", "looking": "",
+                "gaze_seconds": 0.0, "evidence": "Posible transportado",
+            })
+            self._add_recent_detection("video", track_id, analysis, False, 0.0,
+                                       f"{int(video_time // 60):02d}:{int(video_time % 60):02d}")
+            x1, y1, x2, y2 = box
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 255), 2)
+            cv2.putText(frame, f"{track_id} posible transportado", (x1, max(20, y1 - 7)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 0, 255), 1)
         self.video_tracks = {tid: info for tid, info in self.video_tracks.items()
                              if now - info["last_seen"] <= analytics.TRACK_REIDENTIFY_SECONDS}
         cv2.putText(frame, f"Video | Visibles: {visible} | Mirando a camara: {looks}", (12, 25),
@@ -596,6 +705,7 @@ class CameraApp:
             self.video_capture = None
         self.video_paused = False
         self.pause_button.configure(text="Pausar", state="disabled")
+        self.play_button.configure(state="normal" if self.video_path else "disabled")
 
     def stop_video(self):
         if self.video_capture is not None:
@@ -606,6 +716,8 @@ class CameraApp:
 
     @staticmethod
     def _age_group(age):
+        if age == "0-12":
+            return "Nino/a"
         if not isinstance(age, (int, float)):
             return "No estimada"
         if age < 13:
@@ -617,7 +729,21 @@ class CameraApp:
         return "Adulto mayor"
 
     def export_video_results(self):
-        if not self.video_results:
+        child_ids = {sample["id"] for sample in self.video_results if sample.get("age") == "0-12"}
+        export_samples = []
+        for original in self.video_results:
+            sample = dict(original)
+            if sample["id"] in child_ids:
+                sample["age"], sample["age_group"] = "0-12", "Nino/a"
+            if not analytics.reportable_analysis(sample):
+                continue
+            if sample["age"] == "0-12":
+                if sample.get("gender") not in ("Man", "Woman"):
+                    sample["gender"] = ""
+                if sample.get("looking") not in ("Si", "No"):
+                    sample["looking"] = ""
+            export_samples.append(sample)
+        if not export_samples:
             messagebox.showinfo("Exportar", "No hay resultados de simulacion para exportar.")
             return
         from openpyxl import Workbook
@@ -632,20 +758,20 @@ class CameraApp:
         detail = wb.active
         detail.title = "Muestras"
         detail.append(["Segundo", "ID", "Edad estimada", "Grupo de edad", "Genero aparente", "Confianza genero (%)",
-                       "Emocion", "Mira a camara", "Tiempo mirando acumulado (s)"])
-        for sample in self.video_results:
-            detail.append([sample[key] for key in (
-                "second", "id", "age", "age_group", "gender", "gender_confidence", "emotion", "looking", "gaze_seconds")])
+                       "Emocion", "Mira a camara", "Tiempo mirando acumulado (s)", "Evidencia"])
+        for sample in export_samples:
+            detail.append([sample.get(key, "") for key in (
+                "second", "id", "age", "age_group", "gender", "gender_confidence", "emotion", "looking", "gaze_seconds", "evidence")])
 
         summary = wb.create_sheet("Resumen")
         summary.append(["ID", "Edad mediana estimada", "Grupo de edad", "Genero aparente", "Confianza genero (%)",
-                        "Emocion dominante", "Tiempo mirando a camara (s)"])
+                        "Emocion dominante", "Tiempo mirando a camara (s)", "Evidencia"])
         by_id = defaultdict(list)
-        for sample in self.video_results:
+        for sample in export_samples:
             by_id[sample["id"]].append(sample)
-        for track_id, samples in sorted(by_id.items()):
+        for track_id, samples in sorted(by_id.items(), key=lambda item: str(item[0])):
             ages = sorted(s["age"] for s in samples if isinstance(s["age"], (int, float)))
-            age = ages[len(ages) // 2] if ages else ""
+            age = "0-12" if any(s["age"] == "0-12" for s in samples) else (ages[len(ages) // 2] if ages else "")
             emotions = [s["emotion"] for s in samples if s["emotion"]]
             gender_votes = defaultdict(float)
             for sample in samples:
@@ -657,8 +783,14 @@ class CameraApp:
             gender_confidence = (round(sum(gender_confidences) / len(gender_confidences), 1)
                                  if gender_confidences and gender != "No concluyente" else "")
             emotion = max(set(emotions), key=emotions.count) if emotions else ""
+            if gender == "No concluyente":
+                if age != "0-12":
+                    continue
+                gender, gender_confidence = "", ""
             summary.append([track_id, age, self._age_group(age), gender, gender_confidence, emotion,
-                            max(s["gaze_seconds"] for s in samples)])
+                            max(s["gaze_seconds"] for s in samples),
+                            "Posible transportado" if any(s.get("evidence") == "Posible transportado" for s in samples)
+                            else "Cruce confirmado"])
 
         for sheet in wb.worksheets:
             sheet.freeze_panes = "A2"
@@ -673,20 +805,35 @@ class CameraApp:
             return
         messagebox.showinfo("Exportacion completa", f"Resultados guardados en:\n{path}")
 
+    def _clear_recent_detections(self):
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+
+    def _add_recent_detection(self, source, track_id, analysis, looking, gaze_seconds, stamp):
+        if not analytics.reportable_analysis(analysis):
+            return
+        iid = f"{source}:{track_id}"
+        age = analysis.get("age", "")
+        values = (stamp, str(track_id), str(age),
+                  "Posible transportado" if analysis.get("possible_transport") else self._age_group(age),
+                  analysis.get("gender") if analysis.get("gender") in ("Man", "Woman") else "",
+                  analysis.get("emotion", "neutral"),
+                  "?" if analysis.get("possible_transport") else ("Si" if looking else "No"),
+                  f"{gaze_seconds:.1f}" if not analysis.get("possible_transport") else "")
+        if self.tree.exists(iid):
+            self.tree.item(iid, values=values)
+            self.tree.move(iid, "", 0)
+        else:
+            self.tree.insert("", 0, iid=iid, values=values)
+        children = self.tree.get_children()
+        if len(children) > 200:
+            self.tree.delete(children[-1])
+
     def _display_frame(self, frame, visible, looks, rows, status):
         self.last_frame = frame.copy()
         self.status_var.set(status)
         self.people_var.set(f"{visible} personas visibles")
         self.look_var.set(f"{looks} mirando a camara")
-        existing = set(self.tree.get_children())
-        wanted = {row[0] for row in rows}
-        for iid in existing - wanted:
-            self.tree.delete(iid)
-        for row in rows:
-            if self.tree.exists(row[0]):
-                self.tree.item(row[0], values=row[1:])
-            else:
-                self.tree.insert("", "end", iid=row[0], values=row[1:])
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(rgb)
         image.thumbnail((840, 620), Image.Resampling.LANCZOS)
@@ -746,7 +893,8 @@ class CameraApp:
             if not camera.isOpened():
                 raise RuntimeError(f"No se pudo abrir la camara {camera_index}.")
 
-            tracks, last_analysis = {}, {}
+            tracks, last_analysis, transport_state = {}, {}, {}
+            next_detection_at = float("-inf")
             self.track_point.clear()
             self.crossed_tracks.clear()
             stats = defaultdict(lambda: {"ages": [], "genders": [], "emotions": [], "looks": 0,
@@ -767,7 +915,11 @@ class CameraApp:
                     self._publish(frame if self.preview_enabled.get() else None, 0, 0, [],
                                   "Sin conteo: falta poligono o linea", session_id)
                     continue
+                if now + 1e-6 < next_detection_at:
+                    continue
+                next_detection_at = now + analytics.DETECTION_INTERVAL_SECONDS
                 people = analytics.tracked_people(self.model, frame)
+                raw_frame = frame.copy()
                 visible, looks, rows = 0, 0, []
                 for box, confidence, tracker_id in people:
                     track_id = id_offset + tracker_id
@@ -781,7 +933,7 @@ class CameraApp:
                         continue
                     visible += 1
                     if now >= info.get("next_analysis_at", float("-inf")):
-                        analysis = analytics.analyze_face(frame, box) or {}
+                        analysis = analytics.analyze_person(frame, box, info)
                         gaze, _ = analytics.estimate_camera_gaze(analysis, box)
                         previous_sample = last_analysis.get(track_id)
                         if gaze and previous_sample is not None:
@@ -790,31 +942,36 @@ class CameraApp:
                                 max(0.0, now - previous_sample),
                             )
                         info["analysis"], info["gaze"] = analysis, gaze
-                        analytics.update_stats(stats[track_id], analysis, gaze)
+                        if analytics.reportable_analysis(analysis):
+                            analytics.update_stats(stats[track_id], analysis, gaze)
                         last_analysis[track_id] = now
                         info["next_analysis_at"] = now + analytics.analysis_retry_seconds(analysis)
-                        try:
-                            dt = datetime.now()
-                            analytics.append_detection_record(analytics.OUTPUT_FILE, {
-                                "Fecha": dt.strftime("%Y-%m-%d"),
-                                "Hora": dt.strftime("%H:%M:%S"),
-                                "ID seguimiento": track_id,
-                                "Confianza persona": round(confidence, 3),
-                                "Edad estimada": analysis.get("age", ""),
-                                "Genero aparente": analysis.get("gender", ""),
-                                "Estado emocional": analysis.get("emotion", ""),
-                                "Confianza emocion": analysis.get("emotion_score", ""),
-                                "Vio a camara": "Si" if gaze else "No",
-                                "Tiempo mirando a camara (s)": round(stats[track_id]["gaze_seconds"], 1),
-                                "Confianza mirada": "",
-                                "X": box[0], "Y": box[1],
-                                "Ancho": box[2] - box[0], "Alto": box[3] - box[1],
-                            })
-                        except Exception as exc:
-                            raise RuntimeError(
-                                "No se pudo guardar detecciones.xlsx. Cierra el archivo en Excel "
-                                f"y vuelve a iniciar el analisis. Detalle: {exc}"
-                            ) from exc
+                        if analytics.reportable_analysis(analysis):
+                            try:
+                                dt = datetime.now()
+                                analytics.append_detection_record(analytics.OUTPUT_FILE, {
+                                    "Fecha": dt.strftime("%Y-%m-%d"),
+                                    "Hora": dt.strftime("%H:%M:%S"),
+                                    "ID seguimiento": track_id,
+                                    "Confianza persona": round(confidence, 3),
+                                    "Edad estimada": analysis.get("age", ""),
+                                    "Genero aparente": analysis.get("gender", ""),
+                                    "Estado emocional": analysis.get("emotion", ""),
+                                    "Confianza emocion": analysis.get("emotion_score", ""),
+                                    "Vio a camara": "Si" if gaze else "No",
+                                    "Tiempo mirando a camara (s)": round(stats[track_id]["gaze_seconds"], 1),
+                                    "Confianza mirada": "",
+                                    "X": box[0], "Y": box[1],
+                                    "Ancho": box[2] - box[0], "Alto": box[3] - box[1],
+                                    "Evidencia": "Cruce confirmado",
+                                })
+                                self.detection_events.put((session_id, "cam", track_id, analysis, gaze,
+                                                           stats[track_id]["gaze_seconds"], dt.strftime("%H:%M:%S")))
+                            except Exception as exc:
+                                raise RuntimeError(
+                                    "No se pudo guardar detecciones.xlsx. Cierra el archivo en Excel "
+                                    f"y vuelve a iniciar el analisis. Detalle: {exc}"
+                                ) from exc
                     a = info["analysis"]
                     gaze = info["gaze"]
                     looks += int(gaze)
@@ -826,6 +983,32 @@ class CameraApp:
                     rows.append((str(track_id), str(a.get("age", "")), str(a.get("gender", "")),
                                  str(a.get("emotion", "")), "Si" if gaze else "No",
                                  f"{stats[track_id]['gaze_seconds']:.1f}"))
+                for track_id, box, analysis in self._possible_transported_children(
+                        raw_frame, people, now, transport_state):
+                    visible += 1
+                    dt = datetime.now()
+                    try:
+                        analytics.append_detection_record(analytics.OUTPUT_FILE, {
+                            "Fecha": dt.strftime("%Y-%m-%d"), "Hora": dt.strftime("%H:%M:%S"),
+                            "ID seguimiento": track_id, "Confianza persona": "",
+                            "Edad estimada": "0-12", "Genero aparente": "",
+                            "Estado emocional": "neutral", "Confianza emocion": "",
+                            "Vio a camara": "", "Tiempo mirando a camara (s)": "",
+                            "Confianza mirada": "", "X": box[0], "Y": box[1],
+                            "Ancho": box[2] - box[0], "Alto": box[3] - box[1],
+                            "Evidencia": "Posible transportado",
+                        })
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "No se pudo guardar detecciones.xlsx. Cierra el archivo en Excel "
+                            f"y vuelve a iniciar el analisis. Detalle: {exc}"
+                        ) from exc
+                    self.detection_events.put((session_id, "cam", track_id, analysis, False,
+                                               0.0, dt.strftime("%H:%M:%S")))
+                    x1, y1, x2, y2 = box
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 255), 2)
+                    cv2.putText(frame, f"{track_id} posible transportado", (x1, max(20, y1 - 7)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 0, 255), 1)
                 tracks = {tid: info for tid, info in tracks.items()
                           if now - info.get("last_seen", now) <= analytics.TRACK_REIDENTIFY_SECONDS}
                 cv2.putText(frame, f"Visibles: {visible} | Mirando a camara: {looks}", (12, 25),
@@ -853,15 +1036,6 @@ class CameraApp:
                 self.status_var.set(status)
                 self.people_var.set(f"{visible} personas visibles")
                 self.look_var.set(f"{looks} mirando a camara")
-                existing = set(self.tree.get_children())
-                wanted = {row[0] for row in rows}
-                for iid in existing - wanted:
-                    self.tree.delete(iid)
-                for row in rows:
-                    if self.tree.exists(row[0]):
-                        self.tree.item(row[0], values=row[1:])
-                    else:
-                        self.tree.insert("", "end", iid=row[0], values=row[1:])
                 if frame is None:
                     if status != "Detenida" and not status.startswith("Error:"):
                         continue
@@ -873,6 +1047,13 @@ class CameraApp:
                         messagebox.showerror("Error de analisis", status[6:].strip())
                     continue
                 self._display_frame(frame, visible, looks, rows, status)
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                event = self.detection_events.get_nowait()
+                if event[0] == self.session_id:
+                    self._add_recent_detection(*event[1:])
         except queue.Empty:
             pass
         if not self.closing:

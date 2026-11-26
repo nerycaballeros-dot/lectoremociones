@@ -17,13 +17,17 @@ DETECTION_HEADERS = [
     "Fecha", "Hora", "ID seguimiento", "Confianza persona", "Edad estimada",
     "Genero aparente", "Estado emocional", "Confianza emocion", "Vio a camara",
     "Tiempo mirando a camara (s)", "Confianza mirada", "X", "Y", "Ancho", "Alto",
+    "Evidencia",
 ]
 MODEL_NAME = "yolo11n.pt"
 ANALYZE_EVERY_SECONDS = 2.0
+DETECTION_INTERVAL_SECONDS = 0.2
 MIN_CONFIDENCE = 0.35
 DETECTION_IMAGE_SIZE = 640
 FACE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "face_detection_yunet_2023mar.onnx")
+AGE_GROUP_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "age_googlenet.onnx")
 _face_detector_local = threading.local()
 TRACK_MAX_DISTANCE = 220
 TRACK_TIMEOUT_SECONDS = 2.0
@@ -32,21 +36,75 @@ FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
 
 
+def reportable_analysis(analysis):
+    """Keep measured adults and age-confirmed children in exported results."""
+    age = analysis.get("age", "")
+    if not analysis.get("emotion") or analysis["emotion"] == "No concluyente":
+        return False
+    if age == "0-12":
+        return True
+    return (isinstance(age, (int, float)) and not isinstance(age, bool)
+            and analysis.get("gender") in ("Man", "Woman"))
+
+
+def reportable_record(record):
+    """Normalize child unknowns and reject inconclusive spreadsheet rows."""
+    record = dict(record)
+    if not reportable_analysis({"age": record.get("Edad estimada"),
+                                "gender": record.get("Genero aparente"),
+                                "emotion": record.get("Estado emocional")}):
+        return None
+    if record["Edad estimada"] == "0-12":
+        if record.get("Genero aparente") not in ("Man", "Woman"):
+            record["Genero aparente"] = ""
+        if record.get("Vio a camara") not in ("Si", "No"):
+            record["Vio a camara"] = ""
+    elif record.get("Vio a camara") not in ("Si", "No"):
+        return None
+    return record
+
+
+def rebuild_detection_summary(workbook):
+    if "Resumen" in workbook.sheetnames:
+        del workbook["Resumen"]
+    summary = workbook.create_sheet("Resumen", 0)
+    summary.append(["ID", "Edad estimada", "Grupo de edad", "Genero aparente",
+                    "Estado emocional", "Vio a camara", "Tiempo mirando a camara (s)",
+                    "Evidencia"])
+    sheet = workbook["Detecciones"]
+    headers = {cell.value: cell.column - 1 for cell in sheet[1] if cell.value}
+    for row in sheet.iter_rows(min_row=2, values_only=True):
+        record = {name: row[index] for name, index in headers.items() if index < len(row)}
+        record = reportable_record(record)
+        if record is None:
+            continue
+        age = record["Edad estimada"]
+        group = ("Nino/a" if age == "0-12" or age < 13 else
+                 "Adolescente" if age < 18 else "Adulto/a" if age < 60 else "Adulto mayor")
+        summary.append([record.get("ID seguimiento"), age, group,
+                        record.get("Genero aparente"), record.get("Estado emocional"),
+                        record.get("Vio a camara"), record.get("Tiempo mirando a camara (s)"),
+                        record.get("Evidencia")])
+    summary.freeze_panes = "A2"
+    summary.auto_filter.ref = summary.dimensions
+
+
 def ensure_workbook(path):
     wb = load_workbook(path) if os.path.exists(path) else Workbook()
     ws = wb["Detecciones"] if "Detecciones" in wb.sheetnames else wb.active
     ws.title = "Detecciones"
     old_headers = [cell.value for cell in ws[1]]
-    if old_headers != DETECTION_HEADERS:
-        old_headers = old_headers[:]
-        old_rows = list(ws.iter_rows(min_row=2, values_only=True)) if ws.max_row > 1 else []
-        old_index = {name: i for i, name in enumerate(old_headers) if name}
-        ws.delete_rows(1, ws.max_row)
-        ws.append(DETECTION_HEADERS)
-        for old_row in old_rows:
-            values = {name: old_row[i] for name, i in old_index.items() if i < len(old_row)}
+    old_rows = list(ws.iter_rows(min_row=2, values_only=True)) if ws.max_row > 1 else []
+    old_index = {name: i for i, name in enumerate(old_headers) if name}
+    ws.delete_rows(1, ws.max_row)
+    ws.append(DETECTION_HEADERS)
+    for old_row in old_rows:
+        values = {name: old_row[i] for name, i in old_index.items() if i < len(old_row)}
+        values = reportable_record(values)
+        if values is not None:
             ws.append([values.get(name, "") for name in DETECTION_HEADERS])
     ws.freeze_panes = "A2"
+    rebuild_detection_summary(wb)
     wb.save(path)
 
 
@@ -58,6 +116,9 @@ def append_detection(path, row):
 
 
 def append_detection_record(path, record):
+    record = reportable_record(record)
+    if record is None:
+        return False
     wb = load_workbook(path)
     ws = wb["Detecciones"]
     headers = {cell.value: cell.column for cell in ws[1] if cell.value}
@@ -74,7 +135,9 @@ def append_detection_record(path, record):
         column = headers.get(header)
         if column:
             ws.cell(existing_row, column, record.get(header, ""))
+    rebuild_detection_summary(wb)
     wb.save(path)
+    return True
 
 
 def next_detection_id(path):
@@ -169,6 +232,7 @@ def analyze_face(frame, box):
         pad = max(4, int(max(fw, fh) * 0.2))
         face = face_search[max(0, fy-pad):min(face_h, fy+fh+pad),
                            max(0, fx-pad):min(face_w, fx+fw+pad)]
+        child_probability = child_age_probability(face_search, (fx, fy, fw, fh))
         result = DeepFace.analyze(
             img_path=face, actions=["age", "gender", "emotion"],
             detector_backend="skip", enforce_detection=False, silent=True,
@@ -189,13 +253,66 @@ def analyze_face(frame, box):
             "gender_confidence": float(gender_confidence) if gender_confidence != "" else "",
             "emotion": emotion,
             "emotion_score": emotion_score,
+            "child_probability": child_probability,
             "region": region,
         }
     except Exception as exc:
         if "Face could not be detected" not in str(exc):
             print(f"Aviso: fallo el analisis facial: {exc}")
         return {"age": "", "gender": "No concluyente", "gender_confidence": "",
-                "emotion": "neutral", "emotion_score": "", "region": {}}
+                "emotion": "neutral", "emotion_score": "", "child_probability": "", "region": {}}
+
+
+def child_age_probability(frame, face_box):
+    """Estimate the probability of the three child age bands in the ONNX model."""
+    if not os.path.exists(AGE_GROUP_MODEL):
+        return ""
+    try:
+        x, y, width, height = (int(value) for value in face_box)
+        frame_height, frame_width = frame.shape[:2]
+        pad = max(4, int(max(width, height) * 0.6))
+        face = frame[max(0, y-pad):min(frame_height, y+height+pad),
+                     max(0, x-pad):min(frame_width, x+width+pad)]
+        if face.size == 0:
+            return ""
+        age_net = getattr(_face_detector_local, "age_net", None)
+        if age_net is None:
+            age_net = cv2.dnn.readNetFromONNX(AGE_GROUP_MODEL)
+            _face_detector_local.age_net = age_net
+        blob = cv2.dnn.blobFromImage(face, 1.0, (224, 224),
+                                     (104, 117, 123), swapRB=True)
+        age_net.setInput(blob)
+        return float(age_net.forward().reshape(-1)[:3].sum())
+    except Exception as exc:
+        if not getattr(_face_detector_local, "age_warning_shown", False):
+            print(f"Aviso: no se pudo usar el modelo de grupos de edad: {exc}")
+            _face_detector_local.age_warning_shown = True
+        return ""
+
+
+def child_face_candidates(frame, people):
+    """Find child-like faces and note whether YOLO boxed each one."""
+    height, width = frame.shape[:2]
+    detector = getattr(_face_detector_local, "detector", None)
+    if detector is None:
+        detector = cv2.FaceDetectorYN_create(FACE_MODEL, "", (width, height),
+                                             score_threshold=0.65)
+        _face_detector_local.detector = detector
+    else:
+        detector.setInputSize((width, height))
+    _, faces = detector.detect(frame)
+    found = []
+    for face in ([] if faces is None else faces):
+        x, y, fw, fh = (int(value) for value in face[:4])
+        if fw < 18 or fh < 18:
+            continue
+        cx, cy = x + fw / 2, y + fh / 2
+        boxed = any(x1 <= cx <= x2 and y1 <= cy <= y2
+                    for (x1, y1, x2, y2), _, _ in people)
+        probability = child_age_probability(frame, (x, y, fw, fh))
+        if isinstance(probability, float) and probability >= 0.8:
+            found.append(((x, y, fw, fh), probability, boxed))
+    return found
 
 
 def resolve_emotion(scores, minimum_confidence=45.0, minimum_margin=8.0):
@@ -206,8 +323,39 @@ def resolve_emotion(scores, minimum_confidence=45.0, minimum_margin=8.0):
     top_name, top_score = ranked[0][0], float(ranked[0][1])
     second_score = float(ranked[1][1]) if len(ranked) > 1 else 0.0
     if top_score < minimum_confidence or top_score - second_score < minimum_margin:
-        return "neutral", top_score
+        return "neutral", ""
+    if top_name == "angry" and (top_score < 75.0 or top_score - second_score < 20.0):
+        return "neutral", ""
     return top_name, top_score
+
+
+def confirm_emotion(analysis, track_state):
+    """Require two strong consecutive observations before showing anger."""
+    if analysis.get("emotion") == "angry":
+        track_state["angry_hits"] = track_state.get("angry_hits", 0) + 1
+        if track_state["angry_hits"] < 2:
+            analysis = dict(analysis)
+            analysis["emotion"] = "neutral"
+            analysis["emotion_score"] = ""
+    else:
+        track_state["angry_hits"] = 0
+    return analysis
+
+
+def confirm_age(analysis, track_state):
+    """Promote a child age range after repeated strong child evidence."""
+    probability = analysis.get("child_probability")
+    if isinstance(probability, (int, float)) and probability >= 0.8:
+        track_state["child_hits"] = track_state.get("child_hits", 0) + 1
+    if track_state.get("child_hits", 0) >= 2:
+        analysis = dict(analysis)
+        analysis["age"] = "0-12"
+    return analysis
+
+
+def analyze_person(frame, box, track_state):
+    """Use identical face, emotion, and age decisions for webcam and video."""
+    return confirm_age(confirm_emotion(analyze_face(frame, box) or {}, track_state), track_state)
 
 
 def stable_gender(votes):
@@ -246,6 +394,8 @@ def update_stats(stats, analysis, gaze):
     stats["samples"] += 1
     stats["looks"] += int(gaze)
     if analysis:
+        if analysis.get("age") == "0-12":
+            stats["child_confirmed"] = True
         if isinstance(analysis.get("age"), (int, float)):
             stats["ages"].append(analysis["age"])
         if analysis.get("gender"):
@@ -256,9 +406,9 @@ def update_stats(stats, analysis, gaze):
 
 def get_summary_rows(stats_by_id):
     rows = []
-    for track_id, stats in sorted(stats_by_id.items()):
+    for track_id, stats in sorted(stats_by_id.items(), key=lambda item: str(item[0])):
         ages = sorted(stats["ages"])
-        age = ages[len(ages) // 2] if ages else ""
+        age = "0-12" if stats.get("child_confirmed") else (ages[len(ages) // 2] if ages else "")
         gender = Counter(stats["genders"]).most_common(1)[0][0] if stats["genders"] else ""
         emotion = Counter(stats["emotions"]).most_common(1)[0][0] if stats["emotions"] else ""
         total, looks = stats["samples"], stats["looks"]
@@ -270,20 +420,7 @@ def get_summary_rows(stats_by_id):
 
 def write_summary(path, stats_by_id):
     wb = load_workbook(path)
-    if "Resumen" in wb.sheetnames:
-        del wb["Resumen"]
-    ws = wb.create_sheet("Resumen", 0)
-    ws.append(["ID", "Edad mediana estimada", "Genero aparente", "Estado emocional predominante",
-               "Muestras mirando a camara", "Tiempo mirando a camara (s)",
-               "Muestras analizadas", "% muestras mirando a camara"])
-    for row in get_summary_rows(stats_by_id):
-        ws.append(row)
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
-    for col in ws.columns:
-        ws.column_dimensions[col[0].column_letter].width = min(
-            38, max(len(str(cell.value or "")) for cell in col) + 2
-        )
+    rebuild_detection_summary(wb)
     wb.save(path)
 
 
@@ -337,7 +474,7 @@ def main():
                 visible_ids.add(track_id)
 
                 if now >= next_analysis.get(track_id, float("-inf")):
-                    analysis = analyze_face(frame, box) or {}
+                    analysis = analyze_person(frame, box, info)
                     info["analysis"] = analysis
                     looking, gaze_confidence = estimate_camera_gaze(analysis, box)
                     info["gaze"] = looking
@@ -364,6 +501,7 @@ def main():
                         "Tiempo mirando a camara (s)": round(stats_by_id[track_id]["gaze_seconds"], 1),
                         "Confianza mirada": round(gaze_confidence, 3), "X": x1, "Y": y1,
                         "Ancho": x2 - x1, "Alto": y2 - y1,
+                        "Evidencia": "Persona detectada",
                     })
 
                 x1, y1, x2, y2 = box

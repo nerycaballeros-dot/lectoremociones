@@ -32,6 +32,29 @@ def distance(a, b):
 
 
 def save_report(path, source, fps, frame_count, samples, track_stats):
+    child_ids = {sample["id"] for sample in samples if sample.get("age") == "0-12"}
+    filtered = []
+    for original in samples:
+        sample = dict(original)
+        if sample["id"] in child_ids:
+            sample["age"], sample["age_group"] = "0-12", "Nino/a"
+        if not common.reportable_analysis(sample):
+            continue
+        if sample["age"] == "0-12" and sample.get("gender") not in ("Man", "Woman"):
+            sample["gender"], sample["gender_confidence"] = "", ""
+        filtered.append(sample)
+    samples = filtered
+    track_stats = defaultdict(lambda: {"ages": [], "genders": [], "gender_confidences": [],
+                                       "emotions": [], "looks": 0, "samples": 0})
+    for sample in samples:
+        stats = track_stats[sample["id"]]
+        stats["samples"] += 1
+        stats["looks"] += int(sample["looking"] == "Si")
+        stats["ages"].append(sample["age"])
+        if sample["gender"] in ("Man", "Woman") and isinstance(sample["gender_confidence"], (int, float)):
+            stats["genders"].append(sample["gender"])
+            stats["gender_confidences"].append(sample["gender_confidence"])
+        stats["emotions"].append(sample["emotion"])
     wb = Workbook()
     summary = wb.active
     summary.title = "Resumen"
@@ -39,8 +62,8 @@ def save_report(path, source, fps, frame_count, samples, track_stats):
     duration = frame_count / fps if fps else 0
     for row in [
         ("Video", source), ("Duracion (s)", round(duration, 2)),
-        ("Personas unicas estimadas", sum(s["samples"] >= 2 for s in track_stats.values())),
-        ("IDs de seguimiento totales (incluye apariciones breves)", len(track_stats)),
+        ("Personas unicas estimadas", len(track_stats)),
+        ("Personas con dos o mas lecturas", sum(s["samples"] >= 2 for s in track_stats.values())),
         ("Muestras con vista a la camara", sum(s["looking"] == "Si" for s in samples)),
         ("Total de muestras analizadas", len(samples)),
     ]:
@@ -51,7 +74,7 @@ def save_report(path, source, fps, frame_count, samples, track_stats):
     for track_id in sorted(track_stats):
         stats = track_stats[track_id]
         ages = sorted(a for a in stats["ages"] if isinstance(a, (int, float)))
-        age = ages[len(ages) // 2] if ages else ""
+        age = "0-12" if "0-12" in stats["ages"] else (ages[len(ages) // 2] if ages else "")
         gender_votes = Counter()
         for label, confidence in zip(stats["genders"], stats["gender_confidences"]):
             gender_votes[label] += confidence
@@ -60,6 +83,10 @@ def save_report(path, source, fps, frame_count, samples, track_stats):
                        if stats["gender_confidences"] and gender != "No concluyente" else "")
         emotion = Counter(stats["emotions"]).most_common(1)[0][0] if stats["emotions"] else ""
         total, looks = stats["samples"], stats["looks"]
+        if gender == "No concluyente":
+            if age != "0-12":
+                continue
+            gender, gender_conf = "", ""
         summary.append([track_id, age, age_group(age), gender, gender_conf, emotion, looks, total,
                         round(100 * looks / total, 1) if total else 0])
 
@@ -79,6 +106,8 @@ def save_report(path, source, fps, frame_count, samples, track_stats):
 
 
 def age_group(age):
+    if age == "0-12":
+        return "Nino/a"
     if not isinstance(age, (int, float)):
         return "No estimada"
     if age < 13:
@@ -101,6 +130,7 @@ def process_video(source, output, preview=False):
     track_stats = defaultdict(lambda: {"ages": [], "genders": [], "gender_confidences": [], "emotions": [],
                                        "looks": 0, "samples": 0})
     next_sample_frame = defaultdict(int)
+    emotion_state = defaultdict(dict)
     frame_no = 0
 
     while True:
@@ -111,7 +141,7 @@ def process_video(source, output, preview=False):
         if people:
             for box, raw_conf, track_id in people:
                 if frame_no >= next_sample_frame[track_id]:
-                    analysis = analyze_face(frame, box) or {}
+                    analysis = common.analyze_person(frame, box, emotion_state[track_id])
                     looking = is_looking_at_camera(analysis, box)
                     sample = {
                         "second": round(frame_no / fps, 2), "id": track_id,
