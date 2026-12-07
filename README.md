@@ -15,9 +15,11 @@
 3. Ejecutar `instalar_windows.bat` y esperar la instalacion.
 4. Ejecutar `iniciar_analitica.bat`.
 
-El instalador reutiliza un entorno `.venv` funcional o crea uno con Python 3.11/3.12 de 64 bits. Instala solo las dependencias directas declaradas, comprueba sus relaciones con `pip check` y verifica que los tres modelos abren; no necesita actualizar `pip` en cada instalacion. `lap` se usa en el seguimiento ByteTrack. `yolo11n.pt`, el detector facial YuNet y `age_googlenet.onnx` vienen incluidos; DeepFace descarga sus modelos de atributos en el primer uso. El modelo adicional de edad ocupa unos 23 MB y procede de ONNX Model Zoo (licencia Apache 2.0, incluida en `AGE_MODEL_LICENSE.txt`).
+El instalador reutiliza `.venv` si usa Python 3.11 o 3.12 de 64 bits. Si usa otra version, guarda ese entorno como `.venv_anterior` y crea uno nuevo con 3.12; si el gestor `pymanager` esta disponible, puede instalar 3.12 automaticamente. Instala solo las dependencias directas declaradas, comprueba sus relaciones con `pip check` y verifica que los tres modelos abren; no necesita actualizar `pip` en cada instalacion. `lap` se usa en el seguimiento ByteTrack. `yolo11n.pt`, el detector facial YuNet y `age_googlenet.onnx` vienen incluidos; DeepFace descarga sus modelos de atributos en el primer uso. El modelo adicional de edad ocupa unos 23 MB y procede de ONNX Model Zoo (licencia Apache 2.0, incluida en `AGE_MODEL_LICENSE.txt`).
 
 Si el instalador dice que no encuentra Python o aparece el Microsoft Store, instala Python 3.11/3.12 de 64 bits, marca **Add Python to PATH**, cierra la ventana del instalador y vuelve a abrirla. Windows puede tener el alias de `python.exe` de Microsoft Store activado sin que Python esté instalado; el instalador comprueba ahora el lanzador `py` y usa el Python del entorno virtual para instalar.
+
+Si `py install 3.12` indica que ya esta instalado pero el instalador no lo encuentra, prueba `pymanager list --one --format=exe 3.12` en una consola nueva. Esta consulta solo muestra la ruta del ejecutable y no inicia una instalacion. El instalador busca primero esa ruta porque un `py.exe` antiguo puede ocultar el gestor nuevo. Si tampoco funciona `pymanager`, revisa los alias de ejecucion de aplicaciones de Windows o instala Python 3.12.10 con el instalador clasico de 64 bits de python.org.
 
 ## Uso e interfaz de calibracion
 
